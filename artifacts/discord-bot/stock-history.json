@@ -1,26 +1,6 @@
 [
   {
     "tier": "premium",
-    "count": 1,
-    "timestamp": 1779760641541
-  },
-  {
-    "tier": "free",
-    "count": 37,
-    "timestamp": 1779829803197
-  },
-  {
-    "tier": "premium",
-    "count": 4,
-    "timestamp": 1780015026069
-  },
-  {
-    "tier": "premium",
-    "count": 4,
-    "timestamp": 1780015421525
-  },
-  {
-    "tier": "premium",
     "count": 2,
     "timestamp": 1780015453819
   },
@@ -248,5 +228,25 @@
     "tier": "free",
     "count": 97,
     "timestamp": 1781804448068
+  },
+  {
+    "tier": "free",
+    "count": 15,
+    "timestamp": 1781840592608
+  },
+  {
+    "tier": "free",
+    "count": 30,
+    "timestamp": 1781883206500
+  },
+  {
+    "tier": "free",
+    "count": 15,
+    "timestamp": 1782055849841
+  },
+  {
+    "tier": "free",
+    "count": 172,
+    "timestamp": 1782056055067
   }
 ]

@@ -305,6 +305,17 @@
   }
   const pendingBulkAccounts = new Map<string, PendingBulkAccounts>();
 
+  // Pending preview confirmations (after captcha, before DM)
+  interface PendingPreview {
+    account: Account;
+    tier: StockTier;
+    profile: RobloxProfile | null;
+    message?: Message;
+    panelCtx?: { channelId: string; userId: string };
+    panelInteraction?: MessageComponentInteraction;
+  }
+  const pendingPreviews = new Map<string, PendingPreview>();
+
   // Pending captcha verifications
   interface PendingCaptcha {
     account: Account;
@@ -1252,10 +1263,32 @@
 
         if (id === pending.correctColor) {
           await interaction.deferUpdate().catch(() => null);
+          // Fetch profile then show preview instead of delivering immediately
+          const captchaProfile = await getRobloxProfile(pending.account.username);
+          const previewOwnerId = pending.panelCtx?.userId ?? pending.originalMessage?.author.id ?? userId;
+          pendingPreviews.set(previewOwnerId, {
+            account: pending.account,
+            tier: pending.tier,
+            profile: captchaProfile,
+            message: pending.originalMessage ?? undefined,
+            panelCtx: pending.panelCtx,
+            panelInteraction: pending.panelInteraction,
+          });
+          const previewEmbed = buildAccountPreviewEmbed(pending.account, pending.tier, captchaProfile);
+          const previewRow = buildPreviewRow();
           if (pending.panelCtx) {
-            await deliverAccountFromPanelCtx(pending.account, pending.tier, pending.panelCtx.channelId, pending.panelCtx.userId, pending.panelInteraction);
-          } else {
-            await deliverAccount(pending.account, pending.tier, pending.originalMessage!);
+            const previewCh = await client.channels.fetch(pending.panelCtx.channelId).catch(() => null) as TextChannel | null;
+            if (previewCh) {
+              if (pending.panelInteraction) {
+                await pending.panelInteraction.followUp({ embeds: [previewEmbed], components: [previewRow], ephemeral: true }).catch(async () => {
+                  await previewCh.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
+                });
+              } else {
+                await previewCh.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
+              }
+            }
+          } else if (pending.originalMessage) {
+            await pending.originalMessage.reply({ embeds: [previewEmbed], components: [previewRow] });
           }
         } else {
           if (pending.tier === "god") addGodAccount(pending.account);
@@ -1276,6 +1309,126 @@
           });
         }
         return;
+
+      } else if (id === "preview_send_dms") {
+        const preview = pendingPreviews.get(userId);
+        if (!preview) {
+          await interaction.reply({ content: "❌ Preview expired — please generate again.", ephemeral: true });
+          return;
+        }
+        pendingPreviews.delete(userId);
+
+        // Start cooldown + track leaderboard at delivery time
+        const { account: pvAccount, tier: pvTier, profile: pvProfile } = preview;
+        const pvCooldownMs = pvTier === "agegroup" ? AGE_GROUP_COOLDOWN_MS : GENERATE_COOLDOWN_MS;
+        if (pvTier === "agegroup") ageGroupCooldowns.set(userId, Date.now());
+        else generateCooldowns.set(userId, Date.now());
+        const pvCdEnd = Math.floor((Date.now() + pvCooldownMs) / 1000);
+
+        const pvLbEntry = leaderboard.get(userId) ?? { tag: interaction.user.username, count: 0 };
+        pvLbEntry.count++;
+        pvLbEntry.tag = interaction.user.username;
+        leaderboard.set(userId, pvLbEntry);
+        savePanelData();
+
+        if (cdNotifyUsers.has(userId)) scheduleCdNotify(userId, pvCooldownMs, interaction.user);
+
+        // Build improved DM embed with link buttons
+        const pvDmEmbed = buildImprovedDmEmbed(pvAccount, pvTier, pvProfile);
+        const pvLinkButtons = buildDmLinkButtons(pvProfile);
+        const pvDmComponents = pvLinkButtons ? [pvLinkButtons] : [];
+
+        try {
+          await interaction.user.send({ embeds: [pvDmEmbed], components: pvDmComponents });
+          await interaction.update({
+            embeds: [
+              new EmbedBuilder()
+                .setColor(0x00c851)
+                .setTitle("✅ Account Sent to DMs!")
+                .setDescription(`Your account has been sent! Check your DMs.\n⏳ Next generate: <t:${pvCdEnd}:R>`)
+                .setTimestamp(),
+            ],
+            components: [],
+          });
+          await postStockWebhook(pvAccount.username, pvTier, pvProfile?.avatarUrl ?? null, interaction.user);
+          await postOrUpdatePanel(client).catch(() => null);
+        } catch {
+          pendingAccounts.set(userId, { account: pvAccount, tier: pvTier });
+          await interaction.update({ embeds: [dmOffEmbed()], components: [dmOffRow()] });
+        }
+
+      } else if (id === "preview_gen_again") {
+        const preview = pendingPreviews.get(userId);
+        if (!preview) {
+          await interaction.reply({ content: "❌ Preview expired — please generate again.", ephemeral: true });
+          return;
+        }
+        pendingPreviews.delete(userId);
+        // Return current account to stock
+        returnPendingToStock({ account: preview.account, tier: preview.tier });
+
+        // Check cooldown before generating a new one
+        const gaRemaining = checkCooldown(userId);
+        if (gaRemaining !== null) {
+          const gaMember = await interaction.guild?.members.fetch(userId).catch(() => null);
+          const gaHasGod     = gaMember?.roles.cache.has(GOD_ROLE_ID) ?? false;
+          const gaHasPremium = gaMember?.roles.cache.has(PREMIUM_ROLE_ID) ?? false;
+          const gaSkipsUsed  = getSkipsUsed(userId);
+          const gaSkipLimit  = getSkipLimit(gaHasGod, gaHasPremium);
+          const gaSkipsLeft  = Math.max(0, gaSkipLimit - gaSkipsUsed);
+          await interaction.update({
+            embeds: [buildCooldownWithSkipEmbed(gaRemaining, gaSkipsUsed, gaSkipLimit)],
+            components: [buildSkipRow(gaSkipsLeft, "main")],
+          });
+          return;
+        }
+
+        // Pop a new account from the same tier
+        const gaNewAccount =
+          preview.tier === "god"      ? popGodAccount()
+          : preview.tier === "premium"  ? popPremiumAccount()
+          : preview.tier === "agegroup" ? popAgeGroupAccount()
+          : preview.tier === "rare"     ? popRareAccount()
+          : preview.tier === "dump"     ? popDumpAccount()
+          : preview.tier === "elite"    ? popEliteAccount()
+          : popAccount();
+
+        if (!gaNewAccount) {
+          await interaction.update({
+            embeds: [new EmbedBuilder().setColor(0xff4444).setTitle("❌ Out of Stock").setDescription("No more accounts available in this tier. Try again later!")],
+            components: [],
+          });
+          return;
+        }
+
+        const gaNewProfile = await getRobloxProfile(gaNewAccount.username);
+        const gaPreviewEmbed = buildAccountPreviewEmbed(gaNewAccount, preview.tier, gaNewProfile);
+        const gaPreviewRow   = buildPreviewRow();
+        pendingPreviews.set(userId, {
+          account: gaNewAccount,
+          tier: preview.tier,
+          profile: gaNewProfile,
+          message: preview.message,
+          panelCtx: preview.panelCtx,
+          panelInteraction: preview.panelInteraction,
+        });
+        await interaction.update({ embeds: [gaPreviewEmbed], components: [gaPreviewRow] });
+
+      } else if (id === "preview_cancel") {
+        const preview = pendingPreviews.get(userId);
+        if (preview) {
+          pendingPreviews.delete(userId);
+          returnPendingToStock({ account: preview.account, tier: preview.tier });
+        }
+        await interaction.update({
+          embeds: [
+            new EmbedBuilder()
+              .setColor(0xff4444)
+              .setTitle("❌ Cancelled")
+              .setDescription("Account returned to stock. Come back when you're ready!"),
+          ],
+          components: [],
+        });
 
       } else if (id === "api_redeem") {
         const modal = new ModalBuilder()
@@ -1839,6 +1992,150 @@
       originalMessage: message,
       timeoutHandle,
     });
+  }
+
+  // ── Preview helpers ───────────────────────────────────────────────────────────
+
+  function buildAccountPreviewEmbed(account: Account, tier: StockTier, profile: RobloxProfile | null): EmbedBuilder {
+    const fmt = (n: number | null) => (n !== null ? n.toLocaleString() : "N/A");
+    const createdStr = profile?.createdAt
+      ? profile.createdAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })
+      : "N/A";
+    const ageDaysStr = profile?.ageDays != null ? `${profile.ageDays.toLocaleString()} days` : "N/A";
+
+    const tierLabel =
+      tier === "god"      ? "🌟 God-Tier Account Preview"
+      : tier === "premium"  ? "⭐ Premium Account Preview"
+      : tier === "agegroup" ? "🎂 Age Group Account Preview"
+      : tier === "rare"     ? "💎 Rare Username Account Preview"
+      : tier === "dump"     ? "🗑️ Dump Account Preview"
+      : tier === "elite"    ? "👑 Elite Account Preview"
+      : "🎮 Account Preview";
+
+    const color =
+      tier === "god"      ? 0x9b59b6
+      : tier === "premium"  ? 0xf5a623
+      : tier === "agegroup" ? 0x00bcd4
+      : tier === "rare"     ? 0xffd700
+      : tier === "dump"     ? 0xe74c3c
+      : tier === "elite"    ? 0xc0a000
+      : 0x00c851;
+
+    const embed = new EmbedBuilder()
+      .setTitle(tierLabel)
+      .setColor(color)
+      .setDescription("Review this account before it's sent to your DMs.")
+      .addFields(
+        { name: "👤 Username",      value: `\`${account.username}\``,                          inline: true },
+        { name: "🏷️ Display Name", value: `\`${profile?.displayName ?? account.username}\``,  inline: true },
+        { name: "🆔 User ID",       value: `\`${profile?.userId ?? "N/A"}\``,                  inline: true },
+        { name: "📅 Created",       value: `\`${createdStr}\``,                                inline: true },
+        { name: "⏳ Account Age",   value: `\`${ageDaysStr}\``,                                inline: true },
+        { name: "✅ Verified Badge", value: profile?.hasVerifiedBadge ? "✅ Yes" : "❌ No",   inline: true },
+        { name: "👫 Friends",       value: `\`${fmt(profile?.friends ?? null)}\``,             inline: true },
+        { name: "👥 Followers",     value: `\`${fmt(profile?.followers ?? null)}\``,           inline: true },
+        { name: "➡️ Following",     value: `\`${fmt(profile?.following ?? null)}\``,           inline: true },
+        { name: "🍪 Cookie",        value: account.cookie ? "✅ Included" : "❌ Not available", inline: true },
+        { name: "🔒 Banned",        value: profile?.isBanned ? "⚠️ Yes" : "✅ No",            inline: true },
+      )
+      .setFooter({ text: "CoolGEN · Review before claiming" })
+      .setTimestamp();
+
+    if (profile?.avatarUrl) embed.setThumbnail(profile.avatarUrl);
+    return embed;
+  }
+
+  function buildPreviewRow(): ActionRowBuilder<ButtonBuilder> {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId("preview_send_dms")
+        .setLabel("Send to DMs")
+        .setEmoji({ id: "1525733216210780170" })
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId("preview_gen_again")
+        .setLabel("Generate Again")
+        .setEmoji({ id: "1525733960426979409" })
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId("preview_cancel")
+        .setLabel("Cancel")
+        .setEmoji({ id: "1525734356793163777" })
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  function buildImprovedDmEmbed(account: Account, tier: StockTier, profile: RobloxProfile | null): EmbedBuilder {
+    const fmt = (n: number | null) => (n !== null ? n.toLocaleString() : "N/A");
+    const createdStr = profile?.createdAt
+      ? profile.createdAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })
+      : "N/A";
+    const ageDaysStr = profile?.ageDays != null ? `${profile.ageDays.toLocaleString()} days` : "N/A";
+    const profileUrl = profile ? `https://www.roblox.com/users/${profile.userId}/profile` : null;
+
+    const tierLabel =
+      tier === "god"      ? "🌟 Your God-Tier Roblox Account"
+      : tier === "premium"  ? "⭐ Your Premium Roblox Account"
+      : tier === "agegroup" ? "🎂 Your Age Group Roblox Account"
+      : tier === "rare"     ? "💎 Your Rare Username Roblox Account"
+      : tier === "dump"     ? "🗑️ Your Dump Roblox Account"
+      : tier === "elite"    ? "👑 Your Elite Roblox Account"
+      : "<:emoji:1508575300999581746> Your Roblox Account";
+
+    const color =
+      tier === "god"      ? 0x9b59b6
+      : tier === "premium"  ? 0xf5a623
+      : tier === "agegroup" ? 0x00bcd4
+      : tier === "rare"     ? 0xffd700
+      : tier === "dump"     ? 0xe74c3c
+      : tier === "elite"    ? 0xc0a000
+      : 0x00c851;
+
+    const cookieValue = account.cookie
+      ? `\`\`\`${account.cookie}\`\`\``
+      : "❌ Not available for this stock tier";
+
+    const embed = new EmbedBuilder()
+      .setTitle(tierLabel)
+      .setColor(color)
+      .addFields(
+        { name: "👤 Username",        value: `\`${account.username}\``,                         inline: true },
+        { name: "🏷️ Display Name",   value: `\`${profile?.displayName ?? account.username}\``, inline: true },
+        { name: "🆔 User ID",         value: `\`${profile?.userId ?? "N/A"}\``,                 inline: true },
+        { name: "🔑 Password",        value: `\`${account.password}\``,                         inline: true },
+        { name: "📅 Created",         value: `\`${createdStr}\``,                               inline: true },
+        { name: "⏳ Account Age",     value: `\`${ageDaysStr}\``,                               inline: true },
+        { name: "👫 Friends",         value: `\`${fmt(profile?.friends ?? null)}\``,            inline: true },
+        { name: "👥 Followers",       value: `\`${fmt(profile?.followers ?? null)}\``,          inline: true },
+        { name: "➡️ Following",       value: `\`${fmt(profile?.following ?? null)}\``,          inline: true },
+        { name: "✅ Verified Badge",  value: profile?.hasVerifiedBadge ? "✅ Yes" : "❌ No",   inline: true },
+        { name: "🔒 Banned",          value: profile?.isBanned ? "⚠️ Yes" : "✅ No",          inline: true },
+        { name: "\u200b",             value: "\u200b",                                          inline: true },
+        { name: "📋 Combo",           value: `\`${account.username}:${account.password}\``,    inline: false },
+        { name: "🍪 .ROBLOSECURITY",  value: cookieValue,                                      inline: false },
+        { name: "⚠️ Security Warning", value: "**Change your password immediately after logging in!**\nNever share these credentials with anyone.", inline: false },
+      )
+      .setFooter({ text: "CoolGEN · Login at roblox.com · Keep credentials safe" })
+      .setTimestamp();
+
+    if (profile?.avatarUrl) embed.setThumbnail(profile.avatarUrl);
+    if (profileUrl) embed.setURL(profileUrl);
+    return embed;
+  }
+
+  function buildDmLinkButtons(profile: RobloxProfile | null): ActionRowBuilder<ButtonBuilder> | null {
+    if (!profile?.userId) return null;
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setLabel("View Profile")
+        .setURL(`https://www.roblox.com/users/${profile.userId}/profile`)
+        .setStyle(ButtonStyle.Link),
+      new ButtonBuilder()
+        .setLabel("View Rolimons")
+        .setEmoji({ id: "1525735243557113856" })
+        .setURL(`https://www.rolimons.com/player/${profile.userId}`)
+        .setStyle(ButtonStyle.Link),
+    );
   }
 
   // ── Shared account delivery ───────────────────────────────────────────────────

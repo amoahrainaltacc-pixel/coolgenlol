@@ -37,6 +37,12 @@
     addApiKeys, apiKeyPoolCount,
     redeemKey, resetHwid, setWebhook, getApiData,
   } from "./api-panel.js";
+  import {
+    loadLevels, saveLevels, loadTempRoles,
+    getUserXP, addXP, xpProgress, xpForLevel, levelFromXp, getXPLeaderboard,
+    addTempRole, removeTempRole, getExpiredRoles, getUserTempRole,
+    type TempRoleGrant,
+  } from "./levels.js";
 
   interface RobloxProfile {
     userId: number;
@@ -122,6 +128,13 @@
   const ELITE_ROLE_ID = "1510048850457661480";
   const STATUS_ROLE_ID = "1505227536379019444";
   const REQUIRED_STATUS = "BEST ACCOUNT GEN : https://discord.gg/COOLGEN";
+
+  // ── Leveling shop items ───────────────────────────────────────────────────
+  const SHOP_ITEMS = [
+    { id: "premium", label: "⭐ Premium",  roleId: PREMIUM_ROLE_ID, levelRequired: 10, durationDays: 30 },
+    { id: "elite",   label: "👑 Elite",    roleId: ELITE_ROLE_ID,   levelRequired: 20, durationDays: 30 },
+    { id: "god",     label: "🌟 God",      roleId: GOD_ROLE_ID,     levelRequired: 30, durationDays: 30 },
+  ] as const;
 
   const client = new Client({
     intents: [
@@ -337,6 +350,12 @@
 
   // ── Leaderboard: userId → { tag, count } ─────────────────────────────────
   const leaderboard = new Map<string, { tag: string; count: number }>();
+
+  // ── XP message earn cooldown (userId → last earn timestamp) ──────────────
+  const xpEarnCooldown = new Map<string, number>();
+  const XP_EARN_COOLDOWN_MS = 60_000; // 1 message per minute earns XP
+  const XP_MIN = 15;
+  const XP_MAX = 25;
 
   // ── Restock alert subscribers ─────────────────────────────────────────────
   const restockSubscribers = new Set<string>();
@@ -696,6 +715,14 @@
     // Load persisted panel data (subscribers, panelMessageId, etc.)
     loadPanelData();
     loadStockHistory();
+    loadLevels();
+    loadTempRoles();
+
+    // Check + remove expired temp roles on startup
+    await purgeExpiredRoles(c).catch(() => null);
+
+    // Periodically purge expired roles every 5 minutes
+    setInterval(() => purgeExpiredRoles(c).catch(() => null), 5 * 60 * 1000);
 
     // Post the generator panel
     await postOrUpdatePanel(c).catch(() => null);
@@ -827,12 +854,38 @@
       return;
     }
 
+    // ── XP earning (any non-bot server message, 1 earn per minute) ──────────
+    if (!blacklistedUsers.has(message.author.id)) {
+      const lastEarn = xpEarnCooldown.get(message.author.id) ?? 0;
+      if (Date.now() - lastEarn >= XP_EARN_COOLDOWN_MS) {
+        xpEarnCooldown.set(message.author.id, Date.now());
+        const xpGain = Math.floor(Math.random() * (XP_MAX - XP_MIN + 1)) + XP_MIN;
+        const { oldLevel, newLevel } = addXP(message.author.id, message.author.username, xpGain);
+        if (newLevel > oldLevel) {
+          const lvlEmoji = newLevel >= 25 ? "🌟" : newLevel >= 15 ? "💎" : newLevel >= 10 ? "⭐" : "🎉";
+          const unlockedItem = SHOP_ITEMS.find(i => i.levelRequired === newLevel);
+          const unlockStr = unlockedItem ? `\n🔓 You unlocked **${unlockedItem.label}** in the shop! Use \`j!shop\` to claim it.` : "";
+          await message.channel.send({
+            embeds: [
+              new EmbedBuilder()
+                .setColor(0xf5a623)
+                .setTitle(`${lvlEmoji} Level Up!`)
+                .setDescription(`${message.author} reached **Level ${newLevel}**! 🎊${unlockStr}`)
+                .setThumbnail(message.author.displayAvatarURL())
+                .setTimestamp(),
+            ],
+          }).catch(() => null);
+        }
+      }
+    }
+
     const VALID_COMMANDS = new Set([
       "generate","generatepremium","generategod","generatealt","generateagegroupalt","generaterare","generateelite",
       "addstock","addpremiumstock","addgodstock","addagegroupaccounts","addrarestock","addmultistock","addelitestock",
       "stock","premiumstock","godstock","agegroupstock","rarestock","dumpstock","elitestock","allstocks",
       "lockstock","unlockstock","lockallstocks","unlockallstocks",
       "showapipanel","addapikeys","user","accountdays","bulkgen","bulkgendump","snipe","bulksnipe","allsnipedaccs","setcooldown","help","fakestock","generatedump","exportaccounts","mystats","cd","whitelist","announce","clearcd","blacklist","stocklog","transferstock","stockhistory","dsnipe",
+      "rank","shop","buy","levelboard",
     ]);
 
     const lowerContent = message.content.toLowerCase().trim();
@@ -987,6 +1040,14 @@
       await handleStockHistory(message);
     } else if (command === "dsnipe") {
       await handleDSnipe(message, args[1]);
+    } else if (command === "rank") {
+      await handleRank(message, args[1]);
+    } else if (command === "shop") {
+      await handleShop(message);
+    } else if (command === "buy") {
+      await handleBuy(message, args[1]);
+    } else if (command === "levelboard") {
+      await handleLevelboard(message);
     } else if (command === "help") {
       if (subcommand === "generate") {
         await handleHelpGenerate(message);
@@ -4604,6 +4665,208 @@
           .setFooter({ text: "CoolGEN · Prefix: j!" })
           .setTimestamp();
     }
+  }
+
+  // ── Role expiry purge ─────────────────────────────────────────────────────
+  async function purgeExpiredRoles(c: typeof client) {
+    const expired = getExpiredRoles();
+    if (expired.length === 0) return;
+    const guild = HOME_GUILD_ID ? await c.guilds.fetch(HOME_GUILD_ID).catch(() => null) : null;
+    if (!guild) return;
+    for (const grant of expired) {
+      removeTempRole(grant.userId, grant.roleId);
+      const member = await guild.members.fetch(grant.userId).catch(() => null);
+      if (!member) continue;
+      await member.roles.remove(grant.roleId, "Temporary level shop role expired").catch(() => null);
+      await member.send({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xff4444)
+            .setTitle("<a:error:1525741648200339476> Role Expired")
+            .setDescription(`Your temporary **${grant.tier}** role has expired.\nEarn more XP and buy it again with \`j!shop\`!`)
+            .setTimestamp(),
+        ],
+      }).catch(() => null);
+    }
+  }
+
+  // ── j!rank ────────────────────────────────────────────────────────────────
+  async function handleRank(message: Message, targetArg?: string) {
+    let target = message.author;
+    if (targetArg) {
+      const mentionMatch = targetArg.match(/^<@!?(\d+)>$/) ?? targetArg.match(/^(\d+)$/);
+      if (mentionMatch) {
+        const fetched = await client.users.fetch(mentionMatch[1]).catch(() => null);
+        if (fetched) target = fetched;
+      }
+    }
+
+    const data   = getUserXP(target.id);
+    const { level, current, needed } = xpProgress(data.xp);
+    const lb     = getXPLeaderboard(1000);
+    const rank   = lb.findIndex(e => e.userId === target.id) + 1;
+
+    const barLen  = 20;
+    const filled  = Math.round((current / needed) * barLen);
+    const bar     = "█".repeat(filled) + "░".repeat(barLen - filled);
+
+    const lvlEmoji = level >= 25 ? "🌟" : level >= 15 ? "💎" : level >= 10 ? "⭐" : level >= 5 ? "🔰" : "🌱";
+
+    // Check for active temp role
+    const activeGrants = [PREMIUM_ROLE_ID, GOD_ROLE_ID, ELITE_ROLE_ID]
+      .map(rid => getUserTempRole(target.id, rid))
+      .filter(Boolean) as TempRoleGrant[];
+    const activeRoleStr = activeGrants.length > 0
+      ? activeGrants.map(g => {
+          const item = SHOP_ITEMS.find(i => i.roleId === g.roleId);
+          const expiryTs = Math.floor(g.expiresAt / 1000);
+          return `${item?.label ?? g.tier} — expires <t:${expiryTs}:R>`;
+        }).join("\n")
+      : "None";
+
+    const embed = new EmbedBuilder()
+      .setColor(0xf5a623)
+      .setTitle(`${lvlEmoji} ${target.username}'s Rank`)
+      .setThumbnail(target.displayAvatarURL())
+      .addFields(
+        { name: "🎚️ Level",      value: `\`${level}\``,                          inline: true },
+        { name: "✨ Total XP",    value: `\`${data.xp.toLocaleString()}\``,       inline: true },
+        { name: "🏅 Server Rank", value: rank > 0 ? `\`#${rank}\`` : "`Unranked`", inline: true },
+        { name: `📊 Progress to Level ${level + 1}`,
+          value: `\`[${bar}]\` ${current.toLocaleString()} / ${needed.toLocaleString()} XP`,
+          inline: false },
+        { name: "🎁 Active Shop Roles", value: activeRoleStr, inline: false },
+      )
+      .setFooter({ text: "CoolGEN Levels · Chat to earn XP!" })
+      .setTimestamp();
+
+    await message.reply({ embeds: [embed] });
+  }
+
+  // ── j!shop ────────────────────────────────────────────────────────────────
+  async function handleShop(message: Message) {
+    const data  = getUserXP(message.author.id);
+    const level = levelFromXp(data.xp);
+
+    const itemLines = SHOP_ITEMS.map(item => {
+      const canAfford = level >= item.levelRequired;
+      const grant = getUserTempRole(message.author.id, item.roleId);
+      const status = grant
+        ? `⏳ Active — expires <t:${Math.floor(grant.expiresAt / 1000)}:R>`
+        : canAfford ? "✅ Unlocked — use `j!buy " + item.id + "`"
+        : `🔒 Requires Level ${item.levelRequired}`;
+      return `**${item.label}** (${item.durationDays} days)\n${status}`;
+    }).join("\n\n");
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle("<:stock:1525740489137979463> Level Shop")
+      .setDescription(
+        `Your Level: **${level}** · Your XP: **${data.xp.toLocaleString()}**\n\n` +
+        `Earn XP by chatting (once per minute). Spend levels to claim temporary roles!\n\n` +
+        itemLines
+      )
+      .setFooter({ text: "CoolGEN Levels · j!rank to see your progress · j!buy <item> to purchase" })
+      .setTimestamp();
+
+    await message.reply({ embeds: [embed] });
+  }
+
+  // ── j!buy ─────────────────────────────────────────────────────────────────
+  async function handleBuy(message: Message, itemArg?: string) {
+    if (!itemArg) {
+      await message.reply({
+        embeds: [new EmbedBuilder().setColor(0xff4444).setDescription("<a:error:1525741648200339476> Usage: `j!buy <item>` — see `j!shop` for available items.")],
+      });
+      return;
+    }
+
+    const item = SHOP_ITEMS.find(i => i.id === itemArg.toLowerCase());
+    if (!item) {
+      await message.reply({
+        embeds: [new EmbedBuilder().setColor(0xff4444).setDescription(`<a:error:1525741648200339476> Unknown item \`${itemArg}\`. Use \`j!shop\` to see available items.`)],
+      });
+      return;
+    }
+
+    const data  = getUserXP(message.author.id);
+    const level = levelFromXp(data.xp);
+
+    if (level < item.levelRequired) {
+      await message.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xff4444)
+            .setTitle("<a:error:1525741648200339476> Level Too Low")
+            .setDescription(`**${item.label}** requires **Level ${item.levelRequired}**.\nYou are **Level ${level}**. Keep chatting to earn XP!`),
+        ],
+      });
+      return;
+    }
+
+    // Check if already active
+    const existing = getUserTempRole(message.author.id, item.roleId);
+    if (existing) {
+      const expiryTs = Math.floor(existing.expiresAt / 1000);
+      await message.reply({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xff9900)
+            .setDescription(`⚠️ You already have **${item.label}** active — it expires <t:${expiryTs}:R>.`),
+        ],
+      });
+      return;
+    }
+
+    // Grant the role
+    const guild = message.guild;
+    const member = await guild?.members.fetch(message.author.id).catch(() => null);
+    if (!member) {
+      await message.reply({ embeds: [new EmbedBuilder().setColor(0xff4444).setDescription("<a:error:1525741648200339476> Could not find you in this server.")] });
+      return;
+    }
+
+    await member.roles.add(item.roleId, `Level shop purchase: ${item.id}`).catch(() => null);
+
+    const grantedAt = Date.now();
+    const expiresAt = grantedAt + item.durationDays * 24 * 60 * 60 * 1000;
+    addTempRole({ userId: message.author.id, roleId: item.roleId, tier: item.id, grantedAt, expiresAt });
+
+    const expiryTs = Math.floor(expiresAt / 1000);
+    await message.reply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0x00c851)
+          .setTitle("✅ Role Purchased!")
+          .setDescription(`You claimed **${item.label}** for **${item.durationDays} days**!\nExpires: <t:${expiryTs}:R>`)
+          .setFooter({ text: "CoolGEN Levels · The role will be removed automatically on expiry" })
+          .setTimestamp(),
+      ],
+    });
+  }
+
+  // ── j!levelboard ──────────────────────────────────────────────────────────
+  async function handleLevelboard(message: Message) {
+    const top = getXPLeaderboard(10);
+    if (top.length === 0) {
+      await message.reply({ embeds: [new EmbedBuilder().setColor(0xf5a623).setTitle("✨ Level Leaderboard").setDescription("No XP earned yet — be the first!")] });
+      return;
+    }
+    const medals = ["🥇","🥈","🥉"];
+    const desc = top.map((e, i) => {
+      const medal = medals[i] ?? `**${i + 1}.**`;
+      return `${medal} **${e.username}** — Level \`${e.level}\` · \`${e.xp.toLocaleString()}\` XP`;
+    }).join("\n");
+    await message.reply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xf5a623)
+          .setTitle("✨ Level Leaderboard — Top 10")
+          .setDescription(desc)
+          .setFooter({ text: "CoolGEN Levels · Earn XP by chatting!" })
+          .setTimestamp(),
+      ],
+    });
   }
 
   async function handleHelpGenerate(message: Message) {

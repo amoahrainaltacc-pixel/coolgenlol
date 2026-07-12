@@ -131,9 +131,9 @@
 
   // ── Leveling shop items ───────────────────────────────────────────────────
   const SHOP_ITEMS = [
-    { id: "premium", label: "⭐ Premium",  roleId: PREMIUM_ROLE_ID, levelRequired: 10, durationDays: 30 },
-    { id: "elite",   label: "👑 Elite",    roleId: ELITE_ROLE_ID,   levelRequired: 20, durationDays: 30 },
-    { id: "god",     label: "🌟 God",      roleId: GOD_ROLE_ID,     levelRequired: 30, durationDays: 30 },
+    { id: "premium", label: "⭐ Premium",  roleId: PREMIUM_ROLE_ID, levelRequired: 10, durationMinutes: 30 },
+    { id: "elite",   label: "👑 Elite",    roleId: ELITE_ROLE_ID,   levelRequired: 20, durationMinutes: 30 },
+    { id: "god",     label: "🌟 God",      roleId: GOD_ROLE_ID,     levelRequired: 30, durationMinutes: 30 },
   ] as const;
 
   const client = new Client({
@@ -4755,7 +4755,7 @@
         ? `⏳ Active — expires <t:${Math.floor(grant.expiresAt / 1000)}:R>`
         : canAfford ? "✅ Unlocked — use `j!buy " + item.id + "`"
         : `🔒 Requires Level ${item.levelRequired}`;
-      return `**${item.label}** (${item.durationDays} days)\n${status}`;
+      return `**${item.label}** (${item.durationMinutes} mins)\n${status}`;
     }).join("\n\n");
 
     const embed = new EmbedBuilder()
@@ -4829,7 +4829,7 @@
     await member.roles.add(item.roleId, `Level shop purchase: ${item.id}`).catch(() => null);
 
     const grantedAt = Date.now();
-    const expiresAt = grantedAt + item.durationDays * 24 * 60 * 60 * 1000;
+    const expiresAt = grantedAt + item.durationMinutes * 60 * 1000;
     addTempRole({ userId: message.author.id, roleId: item.roleId, tier: item.id, grantedAt, expiresAt });
 
     const expiryTs = Math.floor(expiresAt / 1000);
@@ -4838,7 +4838,7 @@
         new EmbedBuilder()
           .setColor(0x00c851)
           .setTitle("✅ Role Purchased!")
-          .setDescription(`You claimed **${item.label}** for **${item.durationDays} days**!\nExpires: <t:${expiryTs}:R>`)
+          .setDescription(`You claimed **${item.label}** for **${item.durationMinutes} minutes**!\nExpires: <t:${expiryTs}:R>`)
           .setFooter({ text: "CoolGEN Levels · The role will be removed automatically on expiry" })
           .setTimestamp(),
       ],

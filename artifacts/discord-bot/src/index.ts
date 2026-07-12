@@ -1109,52 +1109,20 @@
       } else if (id === "dm_yes") {
         const pending = pendingAccounts.get(userId);
         if (!pending) {
-          await interaction.reply({ content: "❌ No pending account found — it may have expired.", ephemeral: true });
+          await interaction.reply({ content: "<a:error:1525741648200339476> No pending account found — it may have expired.", ephemeral: true });
           return;
         }
         pendingAccounts.delete(userId);
         generateCooldowns.set(userId, Date.now());
 
         const { account } = pending;
-        const tierLabel = pending.tier === "god" ? "🌟 God-Tier" : pending.tier === "premium" ? "⭐ Premium" : pending.tier === "agegroup" ? "🎂 Age Group" : pending.tier === "rare" ? "💎 Rare Username" : "🎮";
-        const color = pending.tier === "god" ? 0x9b59b6 : pending.tier === "premium" ? 0xf5a623 : pending.tier === "agegroup" ? 0x00bcd4 : pending.tier === "rare" ? 0xffd700 : 0x00c851;
-
         const profile = await getRobloxProfile(account.username);
-        const fmt = (n: number | null) => (n !== null ? n.toLocaleString() : "N/A");
-        const createdStr = profile?.createdAt
-          ? profile.createdAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })
-          : "N/A";
-        const ageDaysStr = profile?.ageDays != null ? `${profile.ageDays.toLocaleString()} days` : "N/A";
-        const profileUrl = profile ? `https://www.roblox.com/users/${profile.userId}/profile` : null;
 
-        const embed = new EmbedBuilder()
-          .setTitle(`${tierLabel} Your Roblox Account`)
-          .setColor(color)
-          .addFields(
-            { name: "👤 Username", value: `\`${account.username}\``, inline: true },
-            { name: "🏷️ Display Name", value: `\`${profile?.displayName ?? account.username}\``, inline: true },
-            { name: "🆔 User ID", value: `\`${profile?.userId ?? "N/A"}\``, inline: true },
-            { name: "🔑 Password", value: `\`${account.password}\``, inline: true },
-            { name: "📅 Created", value: `\`${createdStr}\``, inline: true },
-            { name: "⏳ Account Age", value: `\`${ageDaysStr}\``, inline: true },
-            { name: "👫 Friends", value: `\`${fmt(profile?.friends ?? null)}\``, inline: true },
-            { name: "👥 Followers", value: `\`${fmt(profile?.followers ?? null)}\``, inline: true },
-            { name: "➡️ Following", value: `\`${fmt(profile?.following ?? null)}\``, inline: true },
-          )
-          .setFooter({ text: "Login at roblox.com — keep these credentials safe!" })
-          .setTimestamp();
+        const dmYesEmbed = buildImprovedDmEmbed(account, pending.tier, profile);
+        const dmYesButtons = buildDmLinkButtons(profile);
+        const dmYesComponents = dmYesButtons ? [dmYesButtons] : [];
 
-        if (profile?.avatarUrl) embed.setThumbnail(profile.avatarUrl);
-        if (profileUrl) embed.setURL(profileUrl);
-
-        const cookieText = account.cookie
-          ? `🍪 **.ROBLOSECURITY Cookie:**\n\`\`\`${account.cookie}\`\`\``
-          : `⛔ **NO .ROBLOXSECURITY FOR THIS STOCK**`;
-        await interaction.reply({
-          embeds: [embed],
-          content: `${cookieText}\n\n**Combo** \`${account.username}:${account.password}\`\n\n⚠️ **Warning: Change the Password**`,
-          ephemeral: true,
-        });
+        await interaction.reply({ embeds: [dmYesEmbed], components: dmYesComponents, ephemeral: true });
         await interaction.message.delete().catch(() => null);
         await postStockWebhook(account.username, pending.tier, profile?.avatarUrl ?? null, interaction.user);
         const cdEnd = Math.floor((Date.now() + GENERATE_COOLDOWN_MS) / 1000);
@@ -1174,7 +1142,7 @@
           pendingAccounts.delete(userId);
           returnPendingToStock(pending);
         }
-        await interaction.reply({ content: "❌ Cancelled.", ephemeral: true });
+        await interaction.reply({ content: "<a:error:1525741648200339476> Cancelled.", ephemeral: true });
         await interaction.message.delete().catch(() => null);
         return;
 
@@ -1247,14 +1215,14 @@
           for (const acc of pending.accounts) addAccount(acc);
           bulkGenCooldowns.delete(userId);
         }
-        await interaction.reply({ content: "❌ Cancelled. Accounts returned to stock.", ephemeral: true });
+        await interaction.reply({ content: "<a:error:1525741648200339476> Cancelled. Accounts returned to stock.", ephemeral: true });
         await interaction.message.delete().catch(() => null);
         return;
 
       } else if (id.startsWith("captcha_")) {
         const pending = pendingCaptchas.get(userId);
         if (!pending) {
-          await interaction.reply({ content: "❌ No captcha found — it may have expired.", ephemeral: true });
+          await interaction.reply({ content: "<a:error:1525741648200339476> No captcha found — it may have expired.", ephemeral: true });
           return;
         }
         clearTimeout(pending.timeoutHandle);
@@ -1304,7 +1272,7 @@
             embeds: [
               new EmbedBuilder()
                 .setColor(0xff4444)
-                .setTitle("❌ Wrong Color!")
+                .setTitle("<a:error:1525741648200339476> Wrong Color!")
                 .setDescription("Incorrect answer. The account was returned to stock.\n\nTry generating again."),
             ],
             ephemeral: true,
@@ -1315,7 +1283,7 @@
       } else if (id === "preview_send_dms") {
         const preview = pendingPreviews.get(userId);
         if (!preview) {
-          await interaction.reply({ content: "❌ Preview expired — please generate again.", ephemeral: true });
+          await interaction.reply({ content: "<a:error:1525741648200339476> Preview expired — please generate again.", ephemeral: true });
           return;
         }
         pendingPreviews.delete(userId);
@@ -1397,7 +1365,7 @@
       } else if (id === "preview_gen_again") {
         const preview = pendingPreviews.get(userId);
         if (!preview) {
-          await interaction.reply({ content: "❌ Preview expired — please generate again.", ephemeral: true });
+          await interaction.reply({ content: "<a:error:1525741648200339476> Preview expired — please generate again.", ephemeral: true });
           return;
         }
         pendingPreviews.delete(userId);
@@ -1461,7 +1429,7 @@
           embeds: [
             new EmbedBuilder()
               .setColor(0xff4444)
-              .setTitle("❌ Cancelled")
+              .setTitle("<a:error:1525741648200339476> Cancelled")
               .setDescription("Account returned to stock. Come back when you're ready!"),
           ],
           components: [],

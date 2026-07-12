@@ -2593,7 +2593,7 @@
       embeds: [
         new EmbedBuilder()
           .setColor(0x5865f2)
-          .setTitle("📦 All Stock")
+          .setTitle("<:stock:1525740489137979463> All Stock")
           .addFields(
             { name: "🟢 Free",            value: `\`${free}\` account(s)`,     inline: true },
             { name: "⭐ Premium",         value: `\`${premium}\` account(s)`,  inline: true },

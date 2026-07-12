@@ -1,35 +1,5 @@
 [
   {
-    "tier": "premium",
-    "count": 2,
-    "timestamp": 1780015453819
-  },
-  {
-    "tier": "premium",
-    "count": 1,
-    "timestamp": 1780015469642
-  },
-  {
-    "tier": "free",
-    "count": 22,
-    "timestamp": 1780015488304
-  },
-  {
-    "tier": "premium",
-    "count": 4,
-    "timestamp": 1780015509315
-  },
-  {
-    "tier": "god",
-    "count": 3,
-    "timestamp": 1780089815896
-  },
-  {
-    "tier": "god",
-    "count": 1,
-    "timestamp": 1780090689815
-  },
-  {
     "tier": "god",
     "count": 1,
     "timestamp": 1780090764800
@@ -248,5 +218,35 @@
     "tier": "free",
     "count": 172,
     "timestamp": 1782056055067
+  },
+  {
+    "tier": "free",
+    "count": 237,
+    "timestamp": 1782451028698
+  },
+  {
+    "tier": "agegroup",
+    "count": 105,
+    "timestamp": 1782663334246
+  },
+  {
+    "tier": "free",
+    "count": 50,
+    "timestamp": 1783097591533
+  },
+  {
+    "tier": "free",
+    "count": 3,
+    "timestamp": 1783099961012
+  },
+  {
+    "tier": "free",
+    "count": 155,
+    "timestamp": 1783302587529
+  },
+  {
+    "tier": "free",
+    "count": 1,
+    "timestamp": 1783830532726
   }
 ]

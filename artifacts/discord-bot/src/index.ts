@@ -1262,8 +1262,7 @@
         await interaction.message.delete().catch(() => null);
 
         if (id === pending.correctColor) {
-          await interaction.deferUpdate().catch(() => null);
-          // Fetch profile then show preview instead of delivering immediately
+          // Fetch profile then show preview (ephemeral — only visible to the user)
           const captchaProfile = await getRobloxProfile(pending.account.username);
           const previewOwnerId = pending.panelCtx?.userId ?? pending.originalMessage?.author.id ?? userId;
           pendingPreviews.set(previewOwnerId, {
@@ -1277,18 +1276,21 @@
           const previewEmbed = buildAccountPreviewEmbed(pending.account, pending.tier, captchaProfile);
           const previewRow = buildPreviewRow();
           if (pending.panelCtx) {
-            const previewCh = await client.channels.fetch(pending.panelCtx.channelId).catch(() => null) as TextChannel | null;
-            if (previewCh) {
-              if (pending.panelInteraction) {
-                await pending.panelInteraction.followUp({ embeds: [previewEmbed], components: [previewRow], ephemeral: true }).catch(async () => {
-                  await previewCh.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
-                });
-              } else {
-                await previewCh.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
-              }
+            // Panel flow: dismiss the captcha buttons, then send ephemeral preview via panelInteraction
+            await interaction.deferUpdate().catch(() => null);
+            if (pending.panelInteraction) {
+              await pending.panelInteraction.followUp({ embeds: [previewEmbed], components: [previewRow], ephemeral: true }).catch(async () => {
+                // Fallback if panelInteraction token expired
+                const previewCh = await client.channels.fetch(pending.panelCtx!.channelId).catch(() => null) as TextChannel | null;
+                await previewCh?.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
+              });
+            } else {
+              const previewCh = await client.channels.fetch(pending.panelCtx.channelId).catch(() => null) as TextChannel | null;
+              await previewCh?.send({ content: `<@${previewOwnerId}>`, embeds: [previewEmbed], components: [previewRow] });
             }
-          } else if (pending.originalMessage) {
-            await pending.originalMessage.reply({ embeds: [previewEmbed], components: [previewRow] });
+          } else {
+            // Command flow: reply to the captcha interaction ephemerally (only you can see it)
+            await interaction.reply({ embeds: [previewEmbed], components: [previewRow], ephemeral: true });
           }
         } else {
           if (pending.tier === "god") addGodAccount(pending.account);
@@ -1338,18 +1340,53 @@
         const pvLinkButtons = buildDmLinkButtons(pvProfile);
         const pvDmComponents = pvLinkButtons ? [pvLinkButtons] : [];
 
+        // Determine tier color + badge for public channel embed
+        const pvColor =
+          pvTier === "god"      ? 0x9b59b6
+          : pvTier === "premium"  ? 0xf5a623
+          : pvTier === "agegroup" ? 0x00bcd4
+          : pvTier === "rare"     ? 0xffd700
+          : pvTier === "dump"     ? 0xe74c3c
+          : pvTier === "elite"    ? 0xc0a000
+          : 0x00c851;
+        const pvMember = await interaction.guild?.members.fetch(userId).catch(() => null);
+        const pvHasGod     = pvMember?.roles.cache.has(GOD_ROLE_ID) ?? false;
+        const pvHasPremium = pvMember?.roles.cache.has(PREMIUM_ROLE_ID) ?? false;
+        const pvTierBadge  = pvHasGod ? "CoolGEN God" : pvHasPremium ? "CoolGEN Premium" : "CoolGEN";
+
         try {
           await interaction.user.send({ embeds: [pvDmEmbed], components: pvDmComponents });
+
+          // Update the ephemeral preview to a success state (only user sees this)
           await interaction.update({
             embeds: [
               new EmbedBuilder()
-                .setColor(0x00c851)
+                .setColor(pvColor)
                 .setTitle("✅ Account Sent to DMs!")
                 .setDescription(`Your account has been sent! Check your DMs.\n⏳ Next generate: <t:${pvCdEnd}:R>`)
                 .setTimestamp(),
             ],
             components: [],
           });
+
+          // Post the public "Generated" channel message everyone can see
+          const pvChannelEmbed = new EmbedBuilder()
+            .setColor(pvColor)
+            .setTitle("<:green:1508573751791321138> Roblox Account Generated")
+            .setDescription(`Check your DMs for your account, ${interaction.user}!\n⏳ You can generate again <t:${pvCdEnd}:R>`)
+            .setFooter({ text: pvTierBadge })
+            .setTimestamp();
+          if (pvProfile?.avatarUrl) pvChannelEmbed.setThumbnail(pvProfile.avatarUrl);
+
+          if (preview.message) {
+            // Command flow — reply to the original command message
+            await preview.message.reply({ embeds: [pvChannelEmbed] }).catch(() => null);
+          } else if (preview.panelCtx) {
+            // Panel flow — send to the panel channel
+            const pvCh = await client.channels.fetch(preview.panelCtx.channelId).catch(() => null) as TextChannel | null;
+            await pvCh?.send({ content: `${interaction.user}`, embeds: [pvChannelEmbed] }).catch(() => null);
+          }
+
           await postStockWebhook(pvAccount.username, pvTier, pvProfile?.avatarUrl ?? null, interaction.user);
           await postOrUpdatePanel(client).catch(() => null);
         } catch {

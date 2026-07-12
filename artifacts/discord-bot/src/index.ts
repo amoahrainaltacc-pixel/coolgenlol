@@ -441,7 +441,7 @@
         { name: "💎 Rare",        value: bar(rare),     inline: true },
         { name: "🗑️ Dump",        value: bar(dump),     inline: true },
         { name: "👑 Elite",        value: bar(elite),    inline: true },
-        { name: "📊 Total Stock", value: `\`${total} account(s)\``, inline: false },
+        { name: "<:stock:1525740489137979463> Total Stock", value: `\`${total} account(s)\``, inline: false },
       )
       .setFooter({ text: `CoolGEN · ${new Date().toUTCString()}` })
       .setTimestamp();
@@ -450,7 +450,7 @@
   function buildPanelRows(): ActionRowBuilder<ButtonBuilder>[] {
     const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId("panel_generate").setLabel("Generate").setEmoji("🎮").setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId("panel_stock").setLabel("Stock").setEmoji("📊").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId("panel_stock").setLabel("Stock").setEmoji({ id: "1525740489137979463" }).setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId("panel_leaderboard").setLabel("Leaderboard").setEmoji("🏆").setStyle(ButtonStyle.Primary),
     );
     const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1565,7 +1565,7 @@
           embeds: [
             new EmbedBuilder()
               .setColor(0x5865f2)
-              .setTitle("📊 Live Stock Counts")
+              .setTitle("<:stock:1525740489137979463> Live Stock Counts")
               .addFields(
                 { name: "🟢 Free",      value: `\`${free}\``,     inline: true },
                 { name: "⭐ Premium",   value: `\`${premium}\``,  inline: true },
@@ -2041,13 +2041,13 @@
     const ageDaysStr = profile?.ageDays != null ? `${profile.ageDays.toLocaleString()} days` : "N/A";
 
     const tierLabel =
-      tier === "god"      ? "🌟 God-Tier Account Preview"
-      : tier === "premium"  ? "⭐ Premium Account Preview"
-      : tier === "agegroup" ? "🎂 Age Group Account Preview"
-      : tier === "rare"     ? "💎 Rare Username Account Preview"
-      : tier === "dump"     ? "🗑️ Dump Account Preview"
-      : tier === "elite"    ? "👑 Elite Account Preview"
-      : "🎮 Account Preview";
+      tier === "god"      ? "<:preview:1525740211051429989> God-Tier Account Preview"
+      : tier === "premium"  ? "<:preview:1525740211051429989> Premium Account Preview"
+      : tier === "agegroup" ? "<:preview:1525740211051429989> Age Group Account Preview"
+      : tier === "rare"     ? "<:preview:1525740211051429989> Rare Username Account Preview"
+      : tier === "dump"     ? "<:preview:1525740211051429989> Dump Account Preview"
+      : tier === "elite"    ? "<:preview:1525740211051429989> Elite Account Preview"
+      : "<:preview:1525740211051429989> Account Preview";
 
     const color =
       tier === "god"      ? 0x9b59b6
